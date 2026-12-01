@@ -69,7 +69,7 @@ async function handleSubmit() {
             <p>{{ isRegister ? '注册一个账号，开启秒杀之旅' : '登录后即可参与秒杀抢购' }}</p>
           </div>
 
-          <el-form class="auth-form" @submit.prevent="handleSubmit">
+          <el-form class="auth-form" label-width="64px" @submit.prevent="handleSubmit">
             <el-form-item label="用户名">
               <el-input
                 v-model="username"

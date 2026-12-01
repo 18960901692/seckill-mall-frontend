@@ -56,6 +56,8 @@ export const answerApi = {
 
 /** 支付宝沙箱支付（precreate 扫码 + query 轮询查单） */
 export const payApi = {
+  // 支付模块是否可用（后端密钥/证书是否已配置），收银台进入时预检
+  configured: () => request.get<boolean>('/pay/configured'),
   // 预下单：后端调用 alipay.trade.precreate，返回 qr_code 码串
   precreate: (orderNo: string) =>
     request.post<PrepayResult>('/pay/precreate', null, { params: { orderNo } }),

@@ -15,6 +15,7 @@ const qrDataUrl = ref('')
 const loading = ref(true)
 const paying = ref(false)
 const paid = ref(false)
+const closed = ref(false)
 const errorMsg = ref('')
 const countdown = ref(300) // 演示倒计时 5 分钟（二维码本身有效期 2 小时）
 
@@ -25,6 +26,16 @@ const mmss = () => {
   const m = Math.floor(countdown.value / 60)
   const s = countdown.value % 60
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+// 进入收银台先预检：后端密钥/证书未配置时直接给出明确指引，而不是等 precreate 报 SDK 错
+async function checkConfigured() {
+  try {
+    return await payApi.configured()
+  } catch {
+    // 预检本身失败不阻塞流程，让 precreate 的错误信息兜底
+    return true
+  }
 }
 
 async function createQr() {
@@ -46,7 +57,7 @@ async function createQr() {
 }
 
 async function checkPaid(manual = false) {
-  if (paid.value) return
+  if (paid.value || closed.value) return
   paying.value = manual
   try {
     const result = await payApi.query(orderNo)
@@ -55,6 +66,10 @@ async function checkPaid(manual = false) {
       stopPolling()
       ElMessage.success('支付成功！')
       setTimeout(() => router.push('/orders'), 1200)
+    } else if (result.tradeStatus === 'TRADE_CLOSED') {
+      // 交易关闭（超时/撤销）：停止轮询，提示重新下单
+      closed.value = true
+      stopPolling()
     } else if (manual) {
       ElMessage.warning('尚未收到支付结果，请确认已用沙箱版支付宝扫码')
     }
@@ -77,11 +92,23 @@ function stopPolling() {
 }
 
 onMounted(async () => {
+  const ok = await checkConfigured()
+  if (!ok) {
+    errorMsg.value =
+      '支付宝沙箱未配置：请在后端 .env 配置 ALIPAY_APP_ID / ALIPAY_PRIVATE_KEY 并放入 certs/ 三份证书后重启服务'
+    loading.value = false
+    return
+  }
   await createQr()
   // 官方建议：等待 5 秒后轮询 alipay.trade.query，直到确切结果
   poll = setInterval(() => checkPaid(false), 5000)
   timer = setInterval(() => {
     if (countdown.value > 0) countdown.value--
+    // 倒计时结束：停止轮询与计时
+    if (countdown.value <= 0) {
+      stopPolling()
+      if (!paid.value && !closed.value) closed.value = true
+    }
   }, 1000)
 })
 
@@ -106,7 +133,7 @@ onBeforeUnmount(stopPolling)
         <div class="scan-panel">
           <div v-if="loading" class="qr-placeholder">正在生成二维码...</div>
 
-          <template v-else-if="prepay && !paid">
+          <template v-else-if="prepay && !paid && !closed">
             <div class="qr-frame">
               <img :src="qrDataUrl" alt="支付二维码" />
               <div class="qr-corner tl"></div>
@@ -122,6 +149,13 @@ onBeforeUnmount(stopPolling)
             <div class="success-icon">✓</div>
             <h3>支付成功</h3>
             <p>正在跳转订单列表...</p>
+          </div>
+
+          <div v-else-if="closed" class="closed-box">
+            <div class="closed-icon">✕</div>
+            <h3>交易已关闭</h3>
+            <p>二维码超时或交易已撤销，请返回订单列表重新发起支付</p>
+            <el-button class="back-btn" @click="router.push('/orders')">返回订单列表</el-button>
           </div>
 
           <div v-else class="error-box">
@@ -320,8 +354,40 @@ onBeforeUnmount(stopPolling)
 }
 
 .success-box,
-.error-box {
+.error-box,
+.closed-box {
   text-align: center;
+}
+
+.closed-icon {
+  width: 72px;
+  height: 72px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #909399;
+  color: #fff;
+  font-size: 34px;
+  font-weight: 700;
+}
+
+.closed-box h3 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.closed-box p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  max-width: 300px;
+  line-height: 1.6;
+}
+
+.back-btn {
+  margin-top: 18px;
 }
 
 .success-icon {
