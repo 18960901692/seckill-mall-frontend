@@ -1,5 +1,7 @@
 import request, { SKIP_401_REDIRECT } from './request'
 import type {
+  AnswerMine,
+  AnswerSubmitResult,
   BlacklistType,
   MyRank,
   Orders,
@@ -8,6 +10,7 @@ import type {
   PrepayResult,
   ProductDTO,
   ProductListItem,
+  QuestionItem,
   RankItem,
   UpdateProductRequest,
   UserDTO,
@@ -50,8 +53,13 @@ export const rankApi = {
 }
 
 export const answerApi = {
-  submit: (questionId: number, correct: boolean) =>
-    request.post<void>('/answer/submit', null, { params: { questionId, correct } }),
+  // 题库下发（不含答案），判题在服务端，前端不再自判对错上报
+  questions: () => request.get<QuestionItem[]>('/answer/questions'),
+  // 提交所选选项（A-D），返回判题结果 + 正确选项 + 解析 + 最新积分
+  submit: (questionId: number, selected: string) =>
+    request.post<AnswerSubmitResult>('/answer/submit', null, { params: { questionId, selected } }),
+  // 我的答题历史：刷新页面后回显已答状态 / 答对数 / 积分
+  mine: () => request.get<AnswerMine>('/answer/mine'),
 }
 
 /** 支付宝沙箱支付（precreate 扫码 + query 轮询查单） */

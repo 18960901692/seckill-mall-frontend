@@ -1,84 +1,94 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { answerApi } from '@/api'
+import type { AnswerSubmitResult, QuestionItem } from '@/api/types'
 
 /**
- * 后端 /api/answer/submit 只接受 questionId + correct 两个参数，
- * 没有题目查询接口（题目内容不在后端），所以题库内置在前端，仅用于演示加分。
- * 每题只能提交一次：后端用 Redis Set 判重，重复提交返回 code=3001。
+ * 答题模块（题库下沉服务端版）：
+ * - 题目从 GET /answer/questions 下发，不含正确答案；提交所选选项（A-D），服务端判题
+ * - 判题结果回显：正确选项高亮 + 解析，答错也能学到
+ * - GET /answer/mine 回显答题历史，刷新页面后进度不丢
+ * - 每题只能提交一次：后端 Redis Set 判重，重复提交返回 code=3001
  */
-interface Question {
-  id: number
-  title: string
-  options: string[]
-  answer: number
-}
 
-const questions: Question[] = [
-  {
-    id: 1,
-    title: 'Redis 中 String 类型的最大存储容量是多少？',
-    options: ['512MB', '1GB', '4GB', '16GB'],
-    answer: 0,
-  },
-  {
-    id: 2,
-    title: '下列哪个命令可用于查看 Redis 分布式锁是否由当前线程持有？',
-    options: ['GET', 'EXISTS', 'isHeldByCurrentThread', 'TTL'],
-    answer: 2,
-  },
-  {
-    id: 3,
-    title: 'RabbitMQ 中 TTL + 死信队列常用于实现什么？',
-    options: ['负载均衡', '延时消息', '消息加密', '流量镜像'],
-    answer: 1,
-  },
-  {
-    id: 4,
-    title: 'MySQL 乐观锁通常通过什么实现？',
-    options: ['SELECT ... FOR UPDATE', '版本号字段', '表级锁', '唯一索引'],
-    answer: 1,
-  },
-]
+const questions = ref<QuestionItem[]>([])
+const loading = ref(true)
+
+/** 已作答题目 ID 集合（来自后端，刷新后恢复） */
+const done = ref<Set<number>>(new Set())
+/** 已答对的题数（来自后端统计） */
+const correctCount = ref(0)
+/** 当前总积分 */
+const score = ref(0)
 
 const answers = ref<Record<number, number>>({})
+/** 本轮提交的判题结果：questionId -> { correct, correctOption, analysis } */
+const results = ref<Record<number, AnswerSubmitResult>>({})
 const submitting = ref<number | null>(null)
-const done = ref<Set<number>>(new Set())
-const correctCount = ref(0)
 
-const progress = computed(() => Math.round((done.value.size / questions.length) * 100))
+const progress = computed(() =>
+  questions.value.length === 0 ? 0 : Math.round((done.value.size / questions.value.length) * 100),
+)
+const allDone = computed(() => questions.value.length > 0 && done.value.size === questions.value.length)
 
-async function submit(q: Question) {
+const optionLetter = (idx: number) => String.fromCharCode(65 + idx)
+
+/** 某选项的样式类：已判题的题显示对错高亮；未答的题显示选中态 */
+function optionClass(q: QuestionItem, idx: number) {
+  const result = results.value[q.id]
+  if (done.value.has(q.id)) {
+    // 已判题：正确选项绿框；答错时的错误选择红框
+    if (optionLetter(idx) === result?.correctOption) return 'right'
+    if (result && !result.correct && answers.value[q.id] === idx) return 'wrong'
+    return 'disabled'
+  }
+  return answers.value[q.id] === idx ? 'selected' : ''
+}
+
+async function submit(q: QuestionItem) {
   const selected = answers.value[q.id]
   if (selected === undefined) {
     ElMessage.warning('请先选择答案')
     return
   }
-  if (done.value.has(q.id)) {
-    ElMessage.warning('该题已作答')
-    return
-  }
-  const isCorrect = selected === q.answer
+  if (done.value.has(q.id)) return
   submitting.value = q.id
   try {
-    await answerApi.submit(q.id, isCorrect)
+    const result = await answerApi.submit(q.id, optionLetter(selected))
+    results.value[q.id] = result
     done.value.add(q.id)
-    if (isCorrect) correctCount.value++
-    ElMessage.success(isCorrect ? '🎉 回答正确，积分已增加' : '已提交，继续加油')
+    if (result.correct) correctCount.value++
+    score.value = result.score
+    ElMessage.success(result.correct ? '🎉 回答正确，积分 +10' : '答错了，看看解析加深印象')
   } catch (e) {
     ElMessage.error((e as Error).message || '提交失败')
   } finally {
     submitting.value = null
   }
 }
+
+onMounted(async () => {
+  try {
+    // 题目与答题历史并行加载；历史用于恢复进度，避免刷新后看起来"未作答"但提交全报 3001
+    const [qs, mine] = await Promise.all([answerApi.questions(), answerApi.mine()])
+    questions.value = qs
+    done.value = new Set(mine.answeredIds)
+    correctCount.value = mine.correctCount
+    score.value = mine.score
+  } catch (e) {
+    ElMessage.error((e as Error).message || '题目加载失败')
+  } finally {
+    loading.value = false
+  }
+})
 </script>
 
 <template>
-  <div class="page">
+  <div class="page" v-loading="loading">
     <div class="page-heading">
       <h2>知识<span class="title-accent">答题</span></h2>
-      <p class="muted">答对加分并进入排行榜 · 题目由前端内置，后端仅记录题号与正误</p>
+      <p class="muted">题库由服务端下发 · 服务端判题 · 答对加分并进入排行榜</p>
     </div>
 
     <!-- 进度卡 -->
@@ -97,7 +107,14 @@ async function submit(q: Question) {
           <div class="progress-fill" :style="{ width: progress + '%' }"></div>
         </div>
         <div class="progress-percent">{{ progress }}%</div>
+        <div class="score-chip">积分 <strong>{{ score }}</strong></div>
       </div>
+    </div>
+
+    <!-- 全部答完提示 -->
+    <div v-if="allDone" class="finish-banner">
+      ✅ 全部 {{ questions.length }} 题已作答，答对 {{ correctCount }} 题，当前积分 {{ score }}。
+      题库会持续扩充，敬请期待新题！
     </div>
 
     <!-- 题目列表 -->
@@ -106,7 +123,16 @@ async function submit(q: Question) {
         <div class="question-head">
           <span class="q-number">{{ String(i + 1).padStart(2, '0') }}</span>
           <span class="q-title">{{ q.title }}</span>
-          <el-tag v-if="done.has(q.id)" type="success" effect="light" round size="small">已作答</el-tag>
+          <el-tag
+            v-if="results[q.id]"
+            :type="results[q.id].correct ? 'success' : 'danger'"
+            effect="light"
+            round
+            size="small"
+          >
+            {{ results[q.id].correct ? '答对 +10' : '答错' }}
+          </el-tag>
+          <el-tag v-else-if="done.has(q.id)" type="info" effect="light" round size="small">已作答</el-tag>
         </div>
 
         <div class="options">
@@ -114,28 +140,32 @@ async function submit(q: Question) {
             v-for="(opt, idx) in q.options"
             :key="idx"
             class="option"
-            :class="{
-              selected: answers[q.id] === idx,
-              disabled: done.has(q.id),
-            }"
+            :class="optionClass(q, idx)"
             @click="!done.has(q.id) && (answers[q.id] = idx)"
           >
-            <span class="option-key">{{ String.fromCharCode(65 + idx) }}</span>
+            <span class="option-key">{{ optionLetter(idx) }}</span>
             <span class="option-text">{{ opt }}</span>
-            <span v-if="answers[q.id] === idx" class="option-check">✓</span>
+            <span v-if="optionClass(q, idx) === 'right'" class="option-mark">✓ 正确答案</span>
+            <span v-else-if="optionClass(q, idx) === 'wrong'" class="option-mark">✗ 你的选择</span>
+            <span v-else-if="optionClass(q, idx) === 'selected'" class="option-check">✓</span>
           </div>
         </div>
 
-        <div class="q-actions">
+        <!-- 解析：提交后展示 -->
+        <div v-if="results[q.id]" class="analysis">
+          <span class="analysis-label">解析</span>
+          <span class="analysis-text">{{ results[q.id].analysis || '暂无解析' }}</span>
+        </div>
+
+        <div class="q-actions" v-if="!done.has(q.id)">
           <el-button
             class="submit-btn"
             type="primary"
             size="small"
             :loading="submitting === q.id"
-            :disabled="done.has(q.id)"
             @click="submit(q)"
           >
-            {{ done.has(q.id) ? '已提交' : '提交答案' }}
+            提交答案
           </el-button>
         </div>
       </div>
@@ -200,7 +230,7 @@ async function submit(q: Question) {
   align-items: center;
   gap: 14px;
   flex: 1;
-  max-width: 320px;
+  max-width: 420px;
 }
 
 .progress-track {
@@ -226,6 +256,31 @@ async function submit(q: Question) {
   text-align: right;
 }
 
+.score-chip {
+  padding: 6px 14px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.score-chip strong {
+  font-size: 15px;
+  color: #ffab7a;
+  margin-left: 2px;
+}
+
+/* 全部答完横幅 */
+.finish-banner {
+  padding: 14px 20px;
+  margin-bottom: 20px;
+  border-radius: 12px;
+  background: #f0faf3;
+  border: 1px solid #cdebd8;
+  color: #2e7d4f;
+  font-size: 13.5px;
+}
+
 /* 题目卡片 */
 .question-list {
   display: flex;
@@ -239,12 +294,11 @@ async function submit(q: Question) {
   border-radius: 14px;
   border: 1px solid rgba(0, 0, 0, 0.04);
   box-shadow: var(--el-box-shadow-light);
-  transition: border-color 0.2s, opacity 0.2s;
+  transition: border-color 0.2s;
 }
 
 .question-card.answered {
-  border-color: #d9f0e2;
-  background: linear-gradient(180deg, #fafffb 0%, #fff 40%);
+  border-color: #e4e7ee;
 }
 
 .question-head {
@@ -294,7 +348,7 @@ async function submit(q: Question) {
   user-select: none;
 }
 
-.option:hover:not(.disabled) {
+.option:hover:not(.disabled):not(.right):not(.wrong) {
   border-color: #ffab8c;
   background: var(--el-color-primary-light-9);
 }
@@ -303,6 +357,18 @@ async function submit(q: Question) {
   border-color: var(--el-color-primary);
   background: var(--el-color-primary-light-9);
   box-shadow: 0 0 0 3px rgba(255, 92, 56, 0.08);
+}
+
+.option.right {
+  border-color: #7bc99a;
+  background: #f2fbf5;
+  cursor: default;
+}
+
+.option.wrong {
+  border-color: #e79b9b;
+  background: #fdf4f4;
+  cursor: default;
 }
 
 .option.disabled {
@@ -330,6 +396,18 @@ async function submit(q: Question) {
   color: #fff;
 }
 
+.option.right .option-key {
+  background: #47a56f;
+  border-color: transparent;
+  color: #fff;
+}
+
+.option.wrong .option-key {
+  background: #d66a6a;
+  border-color: transparent;
+  color: #fff;
+}
+
 .option-text {
   flex: 1;
   font-size: 13.5px;
@@ -341,9 +419,55 @@ async function submit(q: Question) {
   font-weight: 600;
 }
 
+.option.right .option-text {
+  color: #2e7d4f;
+  font-weight: 600;
+}
+
+.option.wrong .option-text {
+  color: #b05252;
+}
+
 .option-check {
   color: var(--el-color-success);
   font-weight: 700;
+}
+
+.option-mark {
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.option.right .option-mark {
+  color: #47a56f;
+}
+
+.option.wrong .option-mark {
+  color: #d66a6a;
+}
+
+/* 解析块 */
+.analysis {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: #f6f7fb;
+  border: 1px dashed #d8dce6;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.analysis-label {
+  flex-shrink: 0;
+  font-weight: 700;
+  color: #6a7286;
+}
+
+.analysis-text {
+  color: #555e73;
 }
 
 .q-actions {

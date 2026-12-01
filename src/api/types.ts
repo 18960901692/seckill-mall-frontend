@@ -63,6 +63,29 @@ export interface MyRank {
   rank: number
 }
 
+// ============ 答题（题库在服务端，前端只拿题目与选项） ============
+// GET /api/answer/questions 下发的题目，不含正确答案与解析
+export interface QuestionItem {
+  id: number
+  title: string
+  options: string[] // 下标 0-3 对应 A-D
+}
+
+// POST /api/answer/submit 服务端判题结果
+export interface AnswerSubmitResult {
+  correct: boolean
+  correctOption: string // A-D
+  analysis: string
+  score: number // 当前总积分
+}
+
+// GET /api/answer/mine 答题历史（刷新后回显状态）
+export interface AnswerMine {
+  answeredIds: number[]
+  correctCount: number
+  score: number
+}
+
 // ============ 管理后台 ============
 // 商品改价请求：三个字段均可选，只更新非 null 的字段（与后端 UpdateProductRequest 一致）
 export interface UpdateProductRequest {
